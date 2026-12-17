@@ -1,6 +1,6 @@
 # rnps-dumper
 
-Decrypts every React Native (RNPS) bundle on a PS4 or PS5 and saves the plain bundles to `/data/rnps_dumps`.
+Decrypts every React Native (RNPS) bundle on a PS4 or PS5, along with the system's Mono assemblies, executables and RCO resources, and saves them to `/data/rnps_dumps`.
 
 By ItsJokerZz.
 
@@ -10,7 +10,7 @@ By ItsJokerZz.
 2. Send the payload for your console:
    - PS5: `bin/rnps-dumper-ps5.elf`
    - PS4: `bin/rnps-dumper-ps4.elf`
-3. Wait for the "RNPS dumper: N bundles decrypted" notification. It takes a few seconds.
+3. Wait for the "RNPS dumper: N files decrypted" notification. It takes about half a minute.
 4. Copy `/data/rnps_dumps` off the console over FTP.
 
 Sending a payload from a PC:
@@ -51,6 +51,8 @@ Each decrypted bundle keeps its `RNPSHEDR` container header; only the payload is
 
 `state` is `running` while the payload works and `done` when it has finished, so tools can poll it over FTP. File `status` is `decrypted`, `plain` (a bundle that was not encrypted), `copied` (manifests) or `failed` with an `error`.
 
+The system files come from the same folders Mono Explorer reads: `/system/common/lib`, `/system_ex/common_ex/lib`, and every app under `/system_ex/app`, `/system/vsh/app` and `/system/vsh` (the app folder itself and its `psm/Application`, plus `psm/Application/resource`). It takes `.dll.sprx`, `.exe.sprx`, `.sdll`, `.sexe`, `_aot.sprx`, `.dll`, `.exe` and `.rco` files. SELF files are written as the plain ELF inside them, other files are copied as they are. Their `status` is `decrypted`, `plain` or `copied` (RCO files).
+
 ## How it works
 
 The console decrypts bundles with its secure processor through `/dev/rnps`, the same way ShellUI does (`ReactNative.PUI` `JavaScriptBundleDecryptor` calling `DecryptRnpsBundle` in `libNativeExtensions.sprx`).
@@ -64,6 +66,8 @@ The console decrypts bundles with its secure processor through `/dev/rnps`, the 
 The buffer is decrypted in place and `result` becomes 0 on success. On PS4 the call also needs `R^2 mod N` (2^4096 mod N, 256 bytes, big endian) for the RSA-2048 modulus N of the bundle's release certificate. The certificate offset and size are at `+20` and `+24` in the `RNPSHEDR` header.
 
 If the first call is refused, the payload retries once with a system authid (ShellUI on PS5, ShellCore on PS4) and restores its own authid when it is done.
+
+SELF files are rebuilt into ELFs the way [ftpsrv](https://github.com/ps-payload-dev/ftpsrv) serves them: the ELF and program headers are copied and each encrypted or compressed segment is mapped through the kernel's SELF pager, which decrypts it. On PS4 that is `mmap` with `MAP_SELF`; on PS5 the vnode pager slot is pointed at the SELF pager for the one `mmap` call and restored right after.
 
 ## Build
 
@@ -80,7 +84,9 @@ make run-ps4 PS4_HOST=<ip>
 | File | |
 |---|---|
 | `source/rnps.c`, `source/rnps.h` | decryption, file and notification helpers |
-| `source/dumper.c` | rnps-dumper: walks `/system_ex/rnps` and `/system/rnps`, writes `/data/rnps_dumps` |
+| `source/dumper.c` | rnps-dumper: walks `/system_ex/rnps`, `/system/rnps` and the system library and app folders, writes `/data/rnps_dumps` |
+| `source/self.c`, `source/self.h`, `source/self-prospero.c`, `source/self-orbis.c` | SELF to ELF, from ftpsrv |
+| `source/io.c`, `source/io.h`, `source/sha256.c`, `source/sha256.h` | file helpers and SHA-256, from ftpsrv |
 
 ## License
 

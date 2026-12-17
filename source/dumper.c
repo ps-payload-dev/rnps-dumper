@@ -2,6 +2,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,6 +11,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+
+#include "io.h"
+#include "self.h"
 
 #define OUT_ROOT "/data/rnps_dumps"
 #define MAX_FILES 4096
@@ -107,15 +111,21 @@ static void write_index(const char *state, int decrypted, int failed,
   rename(OUT_ROOT "/dump.json.tmp", OUT_ROOT "/dump.json");
 }
 
-static void dump_file(const char *src) {
+static int system_wanted(const char *name) {
+  return ends_with(name, ".dll.sprx") || ends_with(name, ".exe.sprx") ||
+         ends_with(name, ".sdll") || ends_with(name, ".sexe") ||
+         ends_with(name, "_aot.sprx") || ends_with(name, ".dll") ||
+         ends_with(name, ".exe") || ends_with(name, ".rco");
+}
+
+static entry_t *begin_entry(const char *src, char *dst, size_t dst_size) {
   if (entry_count >= MAX_FILES)
-    return;
+    return NULL;
   entry_t *e = &entries[entry_count++];
   memset(e, 0, sizeof(*e));
   snprintf(e->path, sizeof(e->path), "%s", src);
 
-  char dst[1024];
-  snprintf(dst, sizeof(dst), OUT_ROOT "%s", src);
+  snprintf(dst, dst_size, OUT_ROOT "%s", src);
   char dir[1024];
   snprintf(dir, sizeof(dir), "%s", dst);
   char *slash = strrchr(dir, '/');
@@ -126,9 +136,18 @@ static void dump_file(const char *src) {
     e->status = F_FAILED;
     snprintf(e->error, sizeof(e->error), "mkdir: %s", rnps_error(rc));
     logmsg("%s: %s", src, e->error);
-    return;
+    return NULL;
   }
+  return e;
+}
 
+static void dump_file(const char *src) {
+  char dst[1024];
+  entry_t *e = begin_entry(src, dst, sizeof(dst));
+  if (!e)
+    return;
+
+  int rc;
   uint8_t *data;
   uint32_t size;
   rc = rnps_read_file(src, &data, &size);
@@ -174,6 +193,84 @@ static void dump_file(const char *src) {
   rnps_free(data, size);
 }
 
+static void dump_system_file(const char *src) {
+  char dst[1024];
+  entry_t *e = begin_entry(src, dst, sizeof(dst));
+  if (!e)
+    return;
+
+  int in = open(src, O_RDONLY);
+  int out = in < 0 ? -1 : open(dst, O_RDWR | O_CREAT | O_TRUNC, 0666);
+  struct stat st;
+  if (in < 0 || out < 0 || fstat(in, &st)) {
+    e->status = F_FAILED;
+    snprintf(e->error, sizeof(e->error), "open: %s", strerror(errno));
+  } else if (self_is_valid(src) == 1) {
+    e->size = (uint32_t)st.st_size;
+    e->status = F_DECRYPTED;
+    if (self_extract_elf(in, out) && errno != EBADMSG) {
+      e->status = F_FAILED;
+      snprintf(e->error, sizeof(e->error), "self: %s", strerror(errno));
+    }
+  } else {
+    e->size = (uint32_t)st.st_size;
+    e->status = ends_with(src, ".rco") ? F_COPIED : F_PLAIN;
+    if (io_ncopy(in, out, st.st_size)) {
+      e->status = F_FAILED;
+      snprintf(e->error, sizeof(e->error), "copy: %s", strerror(errno));
+    }
+  }
+  if (in >= 0)
+    close(in);
+  if (out >= 0)
+    close(out);
+  logmsg("%s: %s%s%s (%u bytes)", src, status_name(e->status),
+         e->error[0] ? ", " : "", e->error, e->size);
+}
+
+static void dump_system_dir(const char *path, int resource) {
+  DIR *d = opendir(path);
+  if (!d)
+    return;
+  struct dirent *de;
+  while ((de = readdir(d))) {
+    if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+      continue;
+    char full[1024];
+    snprintf(full, sizeof(full), "%s/%s", path, de->d_name);
+    struct stat st;
+    if (stat(full, &st))
+      continue;
+    if (S_ISREG(st.st_mode) && system_wanted(de->d_name))
+      dump_system_file(full);
+    else if (S_ISDIR(st.st_mode) && resource &&
+             !strcasecmp(de->d_name, "resource"))
+      dump_system_dir(full, 0);
+  }
+  closedir(d);
+}
+
+static void dump_system_apps(const char *parent) {
+  DIR *d = opendir(parent);
+  if (!d)
+    return;
+  struct dirent *de;
+  while ((de = readdir(d))) {
+    if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+      continue;
+    char app[1024];
+    snprintf(app, sizeof(app), "%s/%s", parent, de->d_name);
+    struct stat st;
+    if (stat(app, &st) || !S_ISDIR(st.st_mode))
+      continue;
+    dump_system_dir(app, 0);
+    char psm[1100];
+    snprintf(psm, sizeof(psm), "%s/psm/Application", app);
+    dump_system_dir(psm, 1);
+  }
+  closedir(d);
+}
+
 static void walk(const char *path, int depth) {
   if (depth > 8)
     return;
@@ -217,6 +314,13 @@ int main(void) {
   for (size_t i = 0; i < sizeof(SCAN_ROOTS) / sizeof(SCAN_ROOTS[0]); i++)
     walk(SCAN_ROOTS[i], 0);
 
+  rnps_notify("RNPS dumper: decrypting system libraries...");
+  dump_system_dir("/system/common/lib", 0);
+  dump_system_dir("/system_ex/common_ex/lib", 0);
+  dump_system_apps("/system_ex/app");
+  dump_system_apps("/system/vsh/app");
+  dump_system_apps("/system/vsh");
+
   int decrypted = 0, failed = 0;
   for (int i = 0; i < entry_count; i++) {
     if (entries[i].status == F_DECRYPTED)
@@ -232,10 +336,10 @@ int main(void) {
     fclose(log_file);
 
   if (failed)
-    rnps_notify("RNPS dumper: %d bundles decrypted, %d failed\nSaved to " OUT_ROOT,
+    rnps_notify("RNPS dumper: %d files decrypted, %d failed\nSaved to " OUT_ROOT,
                 decrypted, failed);
   else
-    rnps_notify("RNPS dumper: %d bundles decrypted\nSaved to " OUT_ROOT,
+    rnps_notify("RNPS dumper: %d files decrypted\nSaved to " OUT_ROOT,
                 decrypted);
   free(entries);
   return 0;
