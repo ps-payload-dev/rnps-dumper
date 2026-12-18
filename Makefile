@@ -1,4 +1,3 @@
-
 PS5_PAYLOAD_SDK ?= /opt/ps-payload-sdk/ps5
 PS4_PAYLOAD_SDK ?= /opt/ps-payload-sdk/ps4
 PS5_HOST ?= ps5
