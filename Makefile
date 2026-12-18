@@ -1,5 +1,6 @@
-PS5_SDK ?= /opt/ps-payload-sdk/ps5
-PS4_SDK ?= /opt/ps-payload-sdk/ps4
+
+PS5_PAYLOAD_SDK ?= /opt/ps-payload-sdk/ps5
+PS4_PAYLOAD_SDK ?= /opt/ps-payload-sdk/ps4
 PS5_HOST ?= ps5
 PS4_HOST ?= ps4
 ELFLDR_PORT ?= 9021
@@ -16,16 +17,16 @@ $(OUT):
 	mkdir -p $(OUT)
 
 $(OUT)/rnps-dumper-ps5.elf: $(SOURCES) source/self-prospero.c $(HEADERS) | $(OUT)
-	$(PS5_SDK)/bin/prospero-clang $(CFLAGS) -o $@ $(SOURCES) source/self-prospero.c $(LIBS)
+	$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(CFLAGS) -o $@ $(SOURCES) source/self-prospero.c $(LIBS)
 
 $(OUT)/rnps-dumper-ps4.elf: $(SOURCES) source/self-orbis.c $(HEADERS) | $(OUT)
-	$(PS4_SDK)/bin/orbis-clang $(CFLAGS) -DRNPS_PS4 -o $@ $(SOURCES) source/self-orbis.c $(LIBS)
+	$(PS4_PAYLOAD_SDK)/bin/orbis-clang $(CFLAGS) -DRNPS_PS4 -o $@ $(SOURCES) source/self-orbis.c $(LIBS)
 
 run-ps5: $(OUT)/rnps-dumper-ps5.elf
-	$(PS5_SDK)/bin/prospero-deploy -h $(PS5_HOST) -p $(ELFLDR_PORT) $<
+	$(PS5_PAYLOAD_SDK)/bin/prospero-deploy -h $(PS5_HOST) -p $(ELFLDR_PORT) $<
 
 run-ps4: $(OUT)/rnps-dumper-ps4.elf
-	$(PS4_SDK)/bin/orbis-deploy -h $(PS4_HOST) -p $(ELFLDR_PORT) $<
+	$(PS4_PAYLOAD_SDK)/bin/orbis-deploy -h $(PS4_HOST) -p $(ELFLDR_PORT) $<
 
 clean:
 	rm -rf $(OUT)
